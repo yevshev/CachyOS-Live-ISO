@@ -71,6 +71,7 @@ realtime-privileges
 rsync
 rtkit
 spectacle
+squashfs-tools
 sudo
 systemd-resolvconf
 ttf-dejavu

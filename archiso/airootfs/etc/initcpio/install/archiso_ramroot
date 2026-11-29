@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+build() {
+    add_binary unsquashfs
+    add_runscript
+}
+
+help() {
+    cat <<HELPEOF
+Extracts the SquashFS root image directly into a single tmpfs root filesystem
+(eliminating runtime SquashFS, loop, overlayfs, and double-buffering in RAM)
+when ramroot=y is set on the kernel command line.
+HELPEOF
+}

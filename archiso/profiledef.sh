@@ -21,4 +21,6 @@ file_permissions=(
   ["/etc/sudoers.d/g_wheel"]="0:0:440"
   ["/root/.gnupg"]="0:0:700"
   ["/usr/local/bin/enable-hdr"]="0:0:755"
+  ["/etc/initcpio/install/archiso_ramroot"]="0:0:755"
+  ["/etc/initcpio/hooks/archiso_ramroot"]="0:0:755"
 )

@@ -1,0 +1,138 @@
+#!/usr/bin/ash
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+run_hook() {
+    ramroot="$(getarg 'ramroot' 'n')"
+    ramroot_size="$(getarg 'ramroot_size' '75%')"
+
+    if [ "${ramroot}" = "y" ]; then
+        if [ "${mount_handler}" = "archiso_loop_mount_handler" ]; then
+            export mount_handler="archiso_ramroot_loop_mount_handler"
+        elif [ "${mount_handler}" = "archiso_mount_handler" ]; then
+            export mount_handler="archiso_ramroot_mount_handler"
+        fi
+    fi
+}
+
+archiso_ramroot_loop_mount_handler() {
+    local newroot="${1}"
+    local _dev_loop
+
+    msg ":: Setup a loop device from ${img_loop} located at device ${img_dev}"
+    _mnt_dev "${img_dev}" "/run/archiso/img_dev" "-r" "${img_flags}"
+
+    if _dev_loop="$(losetup --find --show --read-only "/run/archiso/img_dev/${img_loop}")"; then
+        export archisodevice="${_dev_loop}"
+    else
+        echo "ERROR: Setting loopback device for file '/run/archiso/img_dev/${img_loop}'"
+        launch_interactive_shell
+    fi
+
+    archiso_ramroot_mount_handler "${newroot}"
+
+    losetup -d "${_dev_loop}" 2>/dev/null || true
+    umount /run/archiso/img_dev 2>/dev/null || true
+}
+
+archiso_ramroot_mount_handler() {
+    local newroot="${1}"
+    local fs_img sigfile cms_sigfile mem_avail_kb rc
+
+    if [ -n "${archisosearchfilename}" ]; then
+        _search_for_archisodevice
+    fi
+
+    if ! mountpoint -q "/run/archiso/bootmnt"; then
+        _mnt_dev "${archisodevice}" "/run/archiso/bootmnt" "-r" "defaults"
+    fi
+
+    fs_img="/run/archiso/bootmnt/${archisobasedir}/${arch}/airootfs.sfs"
+    if [ ! -f "${fs_img}" ]; then
+        msg ":: ${fs_img} not found; falling back to default archiso handler."
+        archiso_mount_handler "${newroot}"
+        return
+    fi
+
+    if [ "$(getarg 'checksum')" = "y" ]; then
+        if [ -f "/run/archiso/bootmnt/${archisobasedir}/${arch}/airootfs.sha512" ]; then
+            msg ":: Self-test requested, please wait..."
+            if _verify_checksum; then
+                msg "Checksum is OK, continue booting."
+            else
+                echo "ERROR: one or more files are corrupted"
+                echo "see /tmp/checksum.log for details"
+                launch_interactive_shell
+            fi
+        else
+            echo "ERROR: checksum=y option specified but ${archisobasedir}/${arch}/airootfs.sha512 not found"
+            launch_interactive_shell
+        fi
+    fi
+
+    if [ "$(getarg 'verify')" = "y" ]; then
+        if ! command -v gpg >/dev/null 2>&1; then
+            echo 'ERROR: verify=y option specified but the gpg binary is not available in initramfs'
+            launch_interactive_shell
+        fi
+
+        if [ -f "${fs_img}.sig" ]; then
+            sigfile="${fs_img##*/}.sig"
+            msg ":: Signature verification requested, please wait..."
+            if _verify_signature "${sigfile}"; then
+                msg "Signature is OK, continue booting."
+            else
+                echo "ERROR: one or more files are corrupted"
+                launch_interactive_shell
+            fi
+        else
+            echo "ERROR: verify=y option specified but GPG signature not found in ${archisobasedir}/${arch}/"
+            launch_interactive_shell
+        fi
+    fi
+
+    if [ "$(getarg 'cms_verify')" = "y" ]; then
+        if [ -f "${fs_img}.cms.sig" ]; then
+            cms_sigfile="${fs_img##*/}.cms.sig"
+            msg ":: Signature verification requested, please wait..."
+            if _verify_cms_signature "${cms_sigfile}" "${fs_img}"; then
+                msg "Signature is OK, continue booting."
+            else
+                echo "ERROR: one or more files are corrupted"
+                launch_interactive_shell
+            fi
+        else
+            echo "ERROR: cms_verify=y option specified but CMS signature not found in ${archisobasedir}/${arch}/"
+            launch_interactive_shell
+        fi
+    fi
+
+    # Require at least 8 GiB available RAM for uncompressed tmpfs root; otherwise fall back cleanly
+    mem_avail_kb="$(awk '$1 == "MemAvailable:" { print $2 }' /proc/meminfo)"
+    if [ -z "${mem_avail_kb}" ] || [ "${mem_avail_kb}" -lt 8388608 ]; then
+        msg ":: Less than 8 GiB RAM available; falling back to SquashFS + OverlayFS."
+        archiso_mount_handler "${newroot}"
+        return
+    fi
+
+    msg ":: Mounting ${newroot} (tmpfs) root filesystem, size=${ramroot_size}..."
+    if ! mount -t tmpfs -o "size=${ramroot_size},nr_inodes=0,mode=0755,noatime,huge=within_size" ramroot "${newroot}"; then
+        mount -t tmpfs -o "size=${ramroot_size},nr_inodes=0,mode=0755,noatime" ramroot "${newroot}"
+    fi
+
+    msg ":: Extracting root filesystem directly to RAM (tmpfs)..."
+    rc=0
+    unsquashfs -f -x -d "${newroot}" -da 128 -fr 128 "${fs_img}" || rc=$?
+    if [ "${rc}" -eq 1 ] || [ ! -x "${newroot}${init:-/sbin/init}" ]; then
+        err "Failed to extract rootfs to tmpfs (rc=${rc}); falling back to SquashFS + OverlayFS."
+        umount "${newroot}" 2>/dev/null || true
+        archiso_mount_handler "${newroot}"
+        return
+    fi
+
+    chmod 0755 "${newroot}"
+    umount -d /run/archiso/bootmnt
+    rmdir /run/archiso/bootmnt
+}
+
+# vim: set ft=sh:
